@@ -1,20 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
+import { exportTimetableToWord } from '../utils/wordExport';
 import { 
   Calendar as CalendarIcon, 
   Clock, 
-  BookOpen, 
   MapPin, 
   Loader2, 
   CheckCircle2, 
   Coffee, 
   Utensils,
-  UserCheck,
-  CalendarOff,
   FileSpreadsheet,
-  Search
+  FileText
 } from 'lucide-react';
 import FacultyPreferenceSheet from '../components/FacultyPreferenceSheet';
 
@@ -86,13 +84,19 @@ export default function FacultyDashboard() {
   const { user } = useAuth();
   const { addToast } = useToast();
 
-  const [timetableEntries, setTimetableEntries] = useState([]);
-  const [allSubjects, setAllSubjects] = useState([]);
+  // Strictly the logged-in faculty's own entries (used for Current Ongoing Class & Next Class)
+  const [myTimetableEntries, setMyTimetableEntries] = useState([]);
+  // Full semester timetable entries (displays all subjects for the selected semester)
+  const [semesterTimetableEntries, setSemesterTimetableEntries] = useState([]);
+  const [semesters, setSemesters] = useState([]);
+  const [subjects, setSubjects] = useState([]);
+  const [calendarDates, setCalendarDates] = useState([]);
+  const [selectedSemesterId, setSelectedSemesterId] = useState('');
+  const [academicYear, setAcademicYear] = useState('2026-27');
+
   const [loading, setLoading] = useState(true);
-  const [busySlots, setBusySlots] = useState([]);
-  const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'subjects' | 'preferences'
-  const [subjectSearch, setSubjectSearch] = useState('');
-  const [selectedSemFilter, setSelectedSemFilter] = useState('all');
+  const [gridLoading, setGridLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'preferences'
 
   // Current real-time clock & day calculation
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -102,28 +106,61 @@ export default function FacultyDashboard() {
     return () => clearInterval(timer);
   }, []);
 
-  const fetchFacultySchedule = async () => {
-    if (!user?.id) return;
-    setLoading(true);
-    try {
-      const [entries, slots, subjectsRes] = await Promise.all([
-        api.getTimetable({ faculty_id: user.id }),
-        api.getFacultyBusySlots({ faculty_id: user.id }).catch(() => []),
-        api.getSubjects(user.department_id ? { department_id: user.department_id } : {}).catch(() => []),
-      ]);
-      setTimetableEntries(entries);
-      setBusySlots(slots || []);
-      setAllSubjects(Array.isArray(subjectsRes) ? subjectsRes : []);
-    } catch (err) {
-      addToast(err.message || 'Failed to fetch your schedule', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  // Initial load: faculty's own schedule + department semesters, subjects & calendar
   useEffect(() => {
-    fetchFacultySchedule();
-  }, [user]);
+    const init = async () => {
+      if (!user?.id) return;
+      setLoading(true);
+      try {
+        const deptParams = user.department_id ? { department_id: user.department_id } : {};
+        const [myEntries, semRes, subRes, calRes] = await Promise.all([
+          api.getTimetable({ faculty_id: user.id }),
+          api.getSemesters(deptParams).catch(() => []),
+          api.getSubjects(deptParams).catch(() => []),
+          api.getCalendar().catch(() => []),
+        ]);
+        setMyTimetableEntries(myEntries || []);
+        const deptSems = Array.isArray(semRes) ? semRes : [];
+        setSemesters(deptSems);
+        setSubjects(Array.isArray(subRes) ? subRes : []);
+        setCalendarDates(Array.isArray(calRes) ? calRes : []);
+
+        if (deptSems.length > 0) {
+          setSelectedSemesterId(deptSems[0].id);
+          setAcademicYear(deptSems[0].academic_year || '2026-27');
+        }
+      } catch (err) {
+        addToast(err.message || 'Failed to load faculty dashboard', 'error');
+      } finally {
+        setLoading(false);
+      }
+    };
+    init();
+  }, [user?.id, user?.department_id]);
+
+  // Fetch full semester timetable whenever selected semester changes
+  useEffect(() => {
+    const fetchSemesterTimetable = async () => {
+      if (!selectedSemesterId) {
+        setSemesterTimetableEntries([]);
+        return;
+      }
+      setGridLoading(true);
+      try {
+        const entries = await api.getTimetable({
+          semester_id: selectedSemesterId,
+          academic_year: academicYear,
+          department_id: user?.department_id,
+        });
+        setSemesterTimetableEntries(entries || []);
+      } catch (err) {
+        addToast(err.message || 'Failed to fetch semester timetable', 'error');
+      } finally {
+        setGridLoading(false);
+      }
+    };
+    fetchSemesterTimetable();
+  }, [selectedSemesterId, academicYear, user?.department_id]);
 
   // Today's Day Name
   const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -135,12 +172,11 @@ export default function FacultyDashboard() {
     day: 'numeric'
   });
 
-  // Filter today's classes
-  const todayClasses = timetableEntries
+  // Filter today's classes STRICTLY from myTimetableEntries (only logged-in faculty's subjects)
+  const todayClasses = myTimetableEntries
     .filter((e) => e.day === todayDayName)
     .sort((a, b) => a.period_number - b.period_number);
 
-  // Helper to convert time string to minutes
   const timeToMinutes = (timeStr) => {
     if (!timeStr) return 0;
     const [h, m] = timeStr.split(':').map(Number);
@@ -149,7 +185,7 @@ export default function FacultyDashboard() {
 
   const currentMinutes = currentTime.getHours() * 60 + currentTime.getMinutes();
 
-  // Find Current & Next Class
+  // Find Current & Next Class (strictly faculty's own classes)
   let currentClass = null;
   let nextClass = null;
 
@@ -167,19 +203,50 @@ export default function FacultyDashboard() {
     }
   }
 
-  // Build Grid Map for Full Week: Key `day_period` -> Entry
+  const currentSemester = semesters.find(s => String(s.id) === String(selectedSemesterId));
+
+  const wefDate = useMemo(() => {
+    if (!calendarDates || calendarDates.length === 0) return '01.09.2026';
+    const workingDays = [...calendarDates]
+      .filter(c => c.type === 'working' && c.date)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    if (workingDays.length === 0) return '01.09.2026';
+    const firstDate = workingDays[0].date;
+    const parts = firstDate.split('-');
+    if (parts.length === 3) {
+      return `${parts[2]}.${parts[1]}.${parts[0]}`;
+    }
+    return firstDate;
+  }, [calendarDates]);
+
+  // Build Grid Map for Full Semester Timetable: Key `day_period` -> Array of entries
   const gridMap = new Map();
-  timetableEntries.forEach((entry) => {
-    gridMap.set(`${entry.day}_${entry.period_number}`, entry);
+  semesterTimetableEntries.forEach((entry) => {
+    const key = `${entry.day}_${entry.period_number}`;
+    if (!gridMap.has(key)) gridMap.set(key, []);
+    gridMap.get(key).push(entry);
   });
 
-  // Build Busy Slot Map: Key `day_period` -> busy slot (uses timeslot day/period from API)
-  const busySlotMap = new Map();
-  busySlots.forEach((slot) => {
-    if (slot.day && slot.period_number) {
-      busySlotMap.set(`${slot.day}_${slot.period_number}`, slot);
+  const handleExportWord = () => {
+    if (!currentSemester || semesterTimetableEntries.length === 0) {
+      addToast('No timetable entries available to export for this semester.', 'warning');
+      return;
     }
-  });
+    try {
+      exportTimetableToWord({
+        currentSemester,
+        departmentName: user?.department_name || semesterTimetableEntries[0]?.department_name,
+        departmentCode: user?.department_code || semesterTimetableEntries[0]?.department_code,
+        academicYear,
+        wefDate,
+        timetableEntries: semesterTimetableEntries,
+        subjects,
+      });
+      addToast('Timetable exported as Word document successfully!', 'success');
+    } catch (err) {
+      addToast('Failed to export Word document: ' + err.message, 'error');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -195,24 +262,7 @@ export default function FacultyDashboard() {
           }`}
         >
           <CalendarIcon className="w-4 h-4" />
-          <span>My Weekly Schedule</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('subjects')}
-          className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
-            activeTab === 'subjects'
-              ? 'bg-slate-900 text-white shadow-xs'
-              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-          }`}
-        >
-          <BookOpen className="w-4 h-4" />
-          <span>Department Subjects</span>
-          <span className={`text-[11px] px-1.5 py-0.5 rounded-md font-bold ${
-            activeTab === 'subjects' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
-          }`}>
-            {allSubjects.length}
-          </span>
+          <span>Timetable</span>
         </button>
         <button
           type="button"
@@ -230,152 +280,371 @@ export default function FacultyDashboard() {
 
       {activeTab === 'preferences' ? (
         <FacultyPreferenceSheet />
-      ) : activeTab === 'subjects' ? (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-            <div>
-              <h3 className="text-lg font-bold text-slate-900">All Department Subjects</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Complete list of subjects configured in {user?.department_name || user?.department_code || 'your department'}.
-              </p>
+      ) : (
+        <>
+          {/* Top Banner: Today's Status & Next/Current Class Highlight (Strictly Faculty's Own Subjects) */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* Welcome & Date Card */}
+            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-semibold text-orange-500 uppercase tracking-wider">Faculty Portal</div>
+                </div>
+                <h2 className="text-xl font-bold text-slate-900 mt-1">Hello, {user?.name}</h2>
+                <div className="flex items-center gap-2 text-xs text-slate-500 mt-2 font-medium">
+                  <CalendarIcon className="w-4 h-4 text-slate-400" />
+                  <span>{formattedTodayDate}</span>
+                </div>
+              </div>
+              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                <span>Total Assigned Classes:</span>
+                <strong className="text-slate-900 font-bold">{myTimetableEntries.length} hrs / week</strong>
+              </div>
             </div>
-            <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={subjectSearch}
-                onChange={(e) => setSubjectSearch(e.target.value)}
-                placeholder="Search code, name, faculty..."
-                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-400"
-              />
+
+            {/* Current Class Card */}
+            <div className={`p-5 rounded-xl border shadow-sm transition-all ${
+              currentClass 
+                ? 'bg-orange-50 border-orange-300 text-orange-950 ring-2 ring-orange-500/20' 
+                : 'bg-white border-slate-200 text-slate-800'
+            }`}>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-orange-700 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-orange-500 animate-pulse" />
+                  Current Ongoing Class
+                </span>
+                {currentClass && (
+                  <span className="text-xs font-mono bg-orange-200 text-orange-900 px-2 py-0.5 rounded font-bold">
+                    Period {currentClass.period_number}
+                  </span>
+                )}
+              </div>
+
+              {currentClass ? (
+                <div className="mt-3 space-y-1.5">
+                  <div className="font-mono font-bold text-lg text-orange-900">{currentClass.subject_code}</div>
+                  <div className="text-sm font-semibold text-orange-950">{currentClass.subject_name}</div>
+                  <div className="flex items-center gap-3 text-xs text-orange-800 pt-1 font-medium">
+                    <span className="flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5" /> Room {currentClass.class_room} (Semester {currentClass.semester_number})
+                    </span>
+                    <span className="flex items-center gap-1 font-mono">
+                      <Clock className="w-3.5 h-3.5" /> {PERIOD_TIMES[currentClass.period_number]?.label}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4 flex flex-col items-center justify-center py-3 text-slate-400 text-xs">
+                  <CheckCircle2 className="w-6 h-6 text-slate-300 mb-1" />
+                  <span>No class in session right now.</span>
+                </div>
+              )}
+            </div>
+
+            {/* Next Upcoming Class Card */}
+            <div className={`p-5 rounded-xl border shadow-sm transition-all ${
+              nextClass 
+                ? 'bg-blue-50 border-blue-200 text-blue-950' 
+                : 'bg-white border-slate-200 text-slate-800'
+            }`}>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-blue-700 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  Next Scheduled Class Today
+                </span>
+                {nextClass && (
+                  <span className="text-xs font-mono bg-blue-200 text-blue-900 px-2 py-0.5 rounded font-bold">
+                    Period {nextClass.period_number}
+                  </span>
+                )}
+              </div>
+
+              {nextClass ? (
+                <div className="mt-3 space-y-1.5">
+                  <div className="font-mono font-bold text-lg text-blue-900">{nextClass.subject_code}</div>
+                  <div className="text-sm font-semibold text-blue-950">{nextClass.subject_name}</div>
+                  <div className="flex items-center gap-3 text-xs text-blue-800 pt-1 font-medium">
+                    <span className="flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5" /> Room {nextClass.class_room} (Semester {nextClass.semester_number})
+                    </span>
+                    <span className="flex items-center gap-1 font-mono">
+                      <Clock className="w-3.5 h-3.5" /> {PERIOD_TIMES[nextClass.period_number]?.label}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4 flex flex-col items-center justify-center py-3 text-slate-400 text-xs">
+                  <CheckCircle2 className="w-6 h-6 text-slate-300 mb-1" />
+                  <span>No more classes scheduled for today!</span>
+                </div>
+              )}
             </div>
           </div>
 
-          {(() => {
-            const semNumbers = Array.from(
-              new Set(allSubjects.map((s) => s.semester_number).filter((n) => n !== null && n !== undefined))
-            ).sort((a, b) => a - b);
+          {/* Full Semester Timetable Grid (Displays All Subjects) */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-6 overflow-hidden space-y-4">
+            {/* Controls Bar: Semester Switcher + Word Export */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  {user?.department_name || user?.department_code || 'Department'} — Semester Weekly Timetable
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Viewing all scheduled subjects. Your assigned classes are highlighted.
+                </p>
+              </div>
 
-            const q = subjectSearch.trim().toLowerCase();
-            const filtered = allSubjects.filter((s) => {
-              if (selectedSemFilter !== 'all' && String(s.semester_number) !== String(selectedSemFilter)) {
-                return false;
-              }
-              if (!q) return true;
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Semester Switcher */}
+                <div className="flex items-center p-1 bg-slate-100 rounded-xl gap-1 overflow-x-auto">
+                  {semesters.length === 0 ? (
+                    <span className="text-xs text-slate-400 italic px-3 py-1.5">No semesters configured</span>
+                  ) : (
+                    semesters.map((s) => {
+                      const isActive = String(selectedSemesterId) === String(s.id);
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSemesterId(s.id);
+                            setAcademicYear(s.academic_year || '2026-27');
+                          }}
+                          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                            isActive
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Semester {s.number}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Word Export Button */}
+                <button
+                  type="button"
+                  onClick={handleExportWord}
+                  disabled={semesterTimetableEntries.length === 0 || !currentSemester}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl shadow-xs transition cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                  title="Export Timetable as Word Document (.doc)"
+                >
+                  <FileText className="w-3.5 h-3.5 text-orange-600" />
+                  <span>Export Word (.doc)</span>
+                </button>
+              </div>
+            </div>
+
+            {currentSemester && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 bg-slate-50 px-3.5 py-2 rounded-lg border border-slate-200/80">
+                <div className="flex flex-wrap items-center gap-4">
+                  <span>Room: <strong className="text-slate-800">{currentSemester.class_room || 'Not set'}</strong></span>
+                  <span>Academic Year: <strong className="text-slate-800">{academicYear}</strong></span>
+                  {currentSemester.class_advisor && (
+                    <span>Class Advisor: <strong className="text-slate-800">{currentSemester.class_advisor}</strong></span>
+                  )}
+                </div>
+                <div className="font-mono text-[11px] text-slate-600">
+                  Your Code: <strong className="text-slate-900">{user?.faculty_code}</strong>
+                </div>
+              </div>
+            )}
+
+            {loading || gridLoading ? (
+              <div className="flex flex-col items-center justify-center py-16">
+                <Loader2 className="w-8 h-8 text-orange-500 animate-spin mb-2" />
+                <p className="text-sm text-slate-500">Loading timetable...</p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left table-fixed min-w-[900px]">
+                  <colgroup>
+                    <col className="w-[8%]" />
+                    <col className="w-[11.8%]" />
+                    <col className="w-[11.8%]" />
+                    <col className="w-[4.7%]" />
+                    <col className="w-[11.8%]" />
+                    <col className="w-[11.8%]" />
+                    <col className="w-[4.7%]" />
+                    <col className="w-[11.8%]" />
+                    <col className="w-[11.8%]" />
+                    <col className="w-[11.8%]" />
+                  </colgroup>
+
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200/90 text-slate-700 divide-x divide-slate-200/60">
+                      <th className="py-2.5 px-2 text-center text-[11px] font-bold uppercase tracking-wider text-slate-500 bg-slate-100/60" scope="col">
+                        DAY / TIME
+                      </th>
+                      <th className="py-2 px-1 text-center" scope="col">
+                        <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 1</span>
+                        <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[1].label}</span>
+                      </th>
+                      <th className="py-2 px-1 text-center" scope="col">
+                        <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 2</span>
+                        <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[2].label}</span>
+                      </th>
+                      <th className="py-2 px-0.5 text-center bg-amber-50/60 border-x border-amber-100" scope="col">
+                        <div className="flex flex-col items-center justify-center">
+                          <Coffee className="w-3 h-3 text-amber-600" />
+                          <span className="text-[9.5px] font-bold text-amber-800 uppercase tracking-tighter mt-0.5">Tea</span>
+                          <span className="text-[8.5px] font-medium text-amber-600/80">10:50-11:10</span>
+                        </div>
+                      </th>
+                      <th className="py-2 px-1 text-center" scope="col">
+                        <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 3</span>
+                        <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[3].label}</span>
+                      </th>
+                      <th className="py-2 px-1 text-center" scope="col">
+                        <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 4</span>
+                        <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[4].label}</span>
+                      </th>
+                      <th className="py-2 px-0.5 text-center bg-orange-50/60 border-x border-orange-100" scope="col">
+                        <div className="flex flex-col items-center justify-center">
+                          <Utensils className="w-3 h-3 text-orange-500" />
+                          <span className="text-[9.5px] font-bold text-orange-800 uppercase tracking-tighter mt-0.5">Lunch</span>
+                          <span className="text-[8.5px] font-medium text-orange-600/80">13:00-13:50</span>
+                        </div>
+                      </th>
+                      <th className="py-2 px-1 text-center" scope="col">
+                        <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 5</span>
+                        <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[5].label}</span>
+                      </th>
+                      <th className="py-2 px-1 text-center" scope="col">
+                        <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 6</span>
+                        <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[6].label}</span>
+                      </th>
+                      <th className="py-2 px-1 text-center" scope="col">
+                        <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 7</span>
+                        <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[7].label}</span>
+                      </th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {DAYS.map((day) => {
+                      const isToday = day === todayDayName;
+
+                      const getMergeableSlot = (p) => {
+                        const es = gridMap.get(`${day}_${p}`) || [];
+                        if (es.length !== 1) return null;
+                        const e = es[0];
+                        const sub = subjects.find(s => String(s.id) === String(e.subject_id));
+                        const isLab = Boolean(e.is_lab || e.session_type === 'lab' || sub?.is_lab);
+                        const isBlock = Boolean((sub && (Number(sub.block_session_count) > 0 || Number(sub.block_session_hours) > 1)) || e.session_type === 'block');
+                        if (isLab || isBlock) return { ...e, is_lab: isLab, is_block: isBlock };
+                        return null;
+                      };
+                      const { mergeMap, skipPeriods } = computeLabMerges(getMergeableSlot);
+
+                      const renderPeriodTd = (p) => {
+                        if (skipPeriods.has(p)) return null;
+                        const mergeInfo = mergeMap.get(p);
+                        const entries = gridMap.get(`${day}_${p}`) || [];
+                        return (
+                          <td key={p} colSpan={mergeInfo ? mergeInfo.span : 1} className="p-1 align-top">
+                            <TimetableSlotCell
+                              entries={entries}
+                              span={mergeInfo ? mergeInfo.span : 1}
+                              timeRange={mergeInfo?.timeRange}
+                              currentUserId={user?.id}
+                            />
+                          </td>
+                        );
+                      };
+
+                      return (
+                        <tr key={day} className={`divide-x divide-slate-200/60 border-b border-slate-200/80 transition-colors ${isToday ? 'bg-orange-50/20' : 'hover:bg-slate-50/40'}`}>
+                          <td className={`p-2 text-center align-middle font-bold text-xs ${
+                            isToday ? 'bg-orange-50/80 text-orange-900 border-l-4 border-l-orange-500' : 'bg-slate-50/80 text-slate-700'
+                          }`}>
+                            <div className="flex flex-col items-center justify-center">
+                              <span className="font-bold text-xs">{day.slice(0, 3)}</span>
+                              <span className="text-[10px] font-normal text-slate-400 hidden sm:inline">{day.slice(3)}</span>
+                              {isToday && (
+                                <span className="text-[9px] font-black uppercase px-1 py-0.2 mt-1 rounded bg-orange-500 text-white shadow-xs">
+                                  Today
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {renderPeriodTd(1)}
+                          {renderPeriodTd(2)}
+
+                          {/* Tea Break Column */}
+                          <td className="p-0 text-center bg-amber-50/30 border-x border-amber-100/60 align-middle">
+                            <div className="h-full min-h-[62px] flex items-center justify-center text-amber-300 select-none">
+                              <span className="text-[10px] font-mono tracking-widest rotate-90 text-amber-400/80">|||</span>
+                            </div>
+                          </td>
+
+                          {renderPeriodTd(3)}
+                          {renderPeriodTd(4)}
+
+                          {/* Lunch Break Column */}
+                          <td className="p-0 text-center bg-orange-50/30 border-x border-orange-100/60 align-middle">
+                            <div className="h-full min-h-[62px] flex items-center justify-center text-orange-300 select-none">
+                              <span className="text-[10px] font-mono tracking-widest rotate-90 text-orange-400/80">|||</span>
+                            </div>
+                          </td>
+
+                          {renderPeriodTd(5)}
+                          {renderPeriodTd(6)}
+                          {renderPeriodTd(7)}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* Subject & Faculty Reference Table for the Selected Semester */}
+            {semesterTimetableEntries.length > 0 && (() => {
+              const seen = new Set();
+              const legendRows = semesterTimetableEntries
+                .filter((e) => {
+                  if (!e.subject_code || seen.has(e.subject_code)) return false;
+                  seen.add(e.subject_code);
+                  return true;
+                })
+                .sort((a, b) => (a.subject_code || '').localeCompare(b.subject_code || ''));
+
               return (
-                (s.subject_code || '').toLowerCase().includes(q) ||
-                (s.name || '').toLowerCase().includes(q) ||
-                (s.faculty_name || '').toLowerCase().includes(q) ||
-                (s.faculty_code || '').toLowerCase().includes(q)
-              );
-            });
-
-            return (
-              <>
-                {semNumbers.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedSemFilter('all')}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                        selectedSemFilter === 'all'
-                          ? 'bg-orange-500 text-white shadow-xs'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      All Semesters ({allSubjects.length})
-                    </button>
-                    {semNumbers.map((semNum) => (
-                      <button
-                        key={semNum}
-                        type="button"
-                        onClick={() => setSelectedSemFilter(String(semNum))}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                          String(selectedSemFilter) === String(semNum)
-                            ? 'bg-orange-500 text-white shadow-xs'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        Semester {semNum}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {loading ? (
-                  <div className="flex flex-col items-center justify-center py-12">
-                    <Loader2 className="w-7 h-7 text-orange-500 animate-spin mb-2" />
-                    <p className="text-xs text-slate-500">Loading department subjects...</p>
-                  </div>
-                ) : filtered.length === 0 ? (
-                  <div className="text-center py-12 text-slate-400 text-xs">
-                    No subjects match your current filter.
-                  </div>
-                ) : (
+                <div className="pt-4 border-t border-slate-200">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
+                    Subjects & Faculty Reference (Semester {currentSemester?.number})
+                  </h4>
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
-                          <th className="py-3 px-4 font-bold">Code</th>
-                          <th className="py-3 px-4 font-bold">Subject Name</th>
-                          <th className="py-3 px-4 font-bold">Semester</th>
-                          <th className="py-3 px-4 font-bold">Type</th>
-                          <th className="py-3 px-4 font-bold">Weekly Hours</th>
-                          <th className="py-3 px-4 font-bold">Assigned Faculty</th>
+                          <th className="py-2.5 px-4 font-bold">Subject Code</th>
+                          <th className="py-2.5 px-4 font-bold">Subject Name</th>
+                          <th className="py-2.5 px-4 font-bold">Faculty</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filtered.map((sub) => {
-                          const isMine = String(sub.faculty_id) === String(user?.id);
+                        {legendRows.map((row) => {
+                          const isMine = String(row.faculty_id) === String(user?.id);
                           return (
-                            <tr key={sub.id} className={isMine ? 'bg-orange-50/40' : 'hover:bg-slate-50/70'}>
-                              <td className="py-3 px-4 font-mono font-bold text-slate-900 whitespace-nowrap">
-                                {sub.subject_code}
-                              </td>
-                              <td className="py-3 px-4 font-medium text-slate-800">
-                                {sub.name}
-                              </td>
-                              <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
-                                Sem {sub.semester_number ?? '—'}
-                                {sub.class_room ? ` (${sub.class_room})` : ''}
-                              </td>
-                              <td className="py-3 px-4 whitespace-nowrap">
-                                {sub.is_generic_activity ? (
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-teal-100 text-teal-800">
-                                    Activity
-                                  </span>
-                                ) : (
-                                  <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${sub.is_lab ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}`}>
-                                    {sub.is_lab ? 'Laboratory' : 'Theory'}
-                                  </span>
-                                )}
-                                {sub.is_parallel_activity && (
-                                  <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-purple-100 text-purple-800">
-                                    PARALLEL
-                                  </span>
-                                )}
-                                {Number(sub.block_session_count) > 0 && Number(sub.block_session_hours) > 0 && (
-                                  <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-50 text-amber-900 border border-amber-200">
-                                    BLOCK {sub.block_session_count}×{sub.block_session_hours}h
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-3 px-4 font-semibold text-slate-700 whitespace-nowrap">
-                                {sub.weekly_hours} hrs/week
-                              </td>
-                              <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
-                                {sub.faculty_name ? (
-                                  <div className="flex items-center gap-2">
-                                    <span>{sub.faculty_name} ({sub.faculty_code})</span>
+                            <tr key={row.subject_code} className={isMine ? 'bg-orange-50/40' : 'hover:bg-slate-50/60'}>
+                              <td className="py-2 px-4 font-mono font-bold text-slate-900">{row.subject_code}</td>
+                              <td className="py-2 px-4 text-slate-700">{row.subject_name}</td>
+                              <td className="py-2 px-4 text-slate-700">
+                                {row.faculty_name ? (
+                                  <span className="inline-flex items-center gap-2">
+                                    <span>{row.faculty_name} {row.faculty_code ? `[${row.faculty_code}]` : ''}</span>
                                     {isMine && (
                                       <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-200">
                                         You
                                       </span>
                                     )}
-                                  </div>
-                                ) : (
-                                  <span className="text-slate-400 italic">Unassigned</span>
-                                )}
+                                  </span>
+                                ) : '—'}
                               </td>
                             </tr>
                           );
@@ -383,324 +652,18 @@ export default function FacultyDashboard() {
                       </tbody>
                     </table>
                   </div>
-                )}
-              </>
-            );
-          })()}
-        </div>
-      ) : (
-        <>
-          {/* Top Banner: Today's Status & Next/Current Class Highlight */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Welcome & Date Card */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold text-orange-500 uppercase tracking-wider">Faculty Portal</div>
-            </div>
-            <h2 className="text-xl font-bold text-slate-900 mt-1">Hello, {user?.name}</h2>
-            <div className="flex items-center gap-2 text-xs text-slate-500 mt-2 font-medium">
-              <CalendarIcon className="w-4 h-4 text-slate-400" />
-              <span>{formattedTodayDate}</span>
-            </div>
+                </div>
+              );
+            })()}
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>Total Assigned Classes:</span>
-            <strong className="text-slate-900 font-bold">{timetableEntries.length} hrs / week</strong>
-          </div>
-        </div>
-
-        {/* Current Class Card */}
-        <div className={`p-5 rounded-xl border shadow-sm transition-all ${
-          currentClass 
-            ? 'bg-orange-50 border-orange-300 text-orange-950 ring-2 ring-orange-500/20' 
-            : 'bg-white border-slate-200 text-slate-800'
-        }`}>
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-orange-700 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-orange-500 animate-pulse" />
-              Current Ongoing Class
-            </span>
-            {currentClass && (
-              <span className="text-xs font-mono bg-orange-200 text-orange-900 px-2 py-0.5 rounded font-bold">
-                Period {currentClass.period_number}
-              </span>
-            )}
-          </div>
-
-          {currentClass ? (
-            <div className="mt-3 space-y-1.5">
-              <div className="font-mono font-bold text-lg text-orange-900">{currentClass.subject_code}</div>
-              <div className="text-sm font-semibold text-orange-950">{currentClass.subject_name}</div>
-              <div className="flex items-center gap-3 text-xs text-orange-800 pt-1 font-medium">
-                <span className="flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" /> Room {currentClass.class_room} (Semester {currentClass.semester_number})
-                </span>
-                <span className="flex items-center gap-1 font-mono">
-                  <Clock className="w-3.5 h-3.5" /> {PERIOD_TIMES[currentClass.period_number]?.label}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-4 flex flex-col items-center justify-center py-3 text-slate-400 text-xs">
-              <CheckCircle2 className="w-6 h-6 text-slate-300 mb-1" />
-              <span>No class in session right now.</span>
-            </div>
-          )}
-        </div>
-
-        {/* Next Upcoming Class Card */}
-        <div className={`p-5 rounded-xl border shadow-sm transition-all ${
-          nextClass 
-            ? 'bg-blue-50 border-blue-200 text-blue-950' 
-            : 'bg-white border-slate-200 text-slate-800'
-        }`}>
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-blue-700 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5" />
-              Next Scheduled Class Today
-            </span>
-            {nextClass && (
-              <span className="text-xs font-mono bg-blue-200 text-blue-900 px-2 py-0.5 rounded font-bold">
-                Period {nextClass.period_number}
-              </span>
-            )}
-          </div>
-
-          {nextClass ? (
-            <div className="mt-3 space-y-1.5">
-              <div className="font-mono font-bold text-lg text-blue-900">{nextClass.subject_code}</div>
-              <div className="text-sm font-semibold text-blue-950">{nextClass.subject_name}</div>
-              <div className="flex items-center gap-3 text-xs text-blue-800 pt-1 font-medium">
-                <span className="flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" /> Room {nextClass.class_room} (Semester {nextClass.semester_number})
-                </span>
-                <span className="flex items-center gap-1 font-mono">
-                  <Clock className="w-3.5 h-3.5" /> {PERIOD_TIMES[nextClass.period_number]?.label}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-4 flex flex-col items-center justify-center py-3 text-slate-400 text-xs">
-              <CheckCircle2 className="w-6 h-6 text-slate-300 mb-1" />
-              <span>No more classes scheduled for today!</span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Full Week Schedule Grid for Faculty */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-6 overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 pb-4 mb-4">
-          <div>
-            <h3 className="text-lg font-bold text-slate-900">Your Full Weekly Teaching Schedule</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Comprehensive timetable across all semesters you are assigned to teach.
-            </p>
-          </div>
-          <div className="text-xs font-mono bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700">
-            Faculty Code: <strong className="text-slate-900">{user?.faculty_code}</strong>
-          </div>
-        </div>
-
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-16">
-            <Loader2 className="w-8 h-8 text-orange-500 animate-spin mb-2" />
-            <p className="text-sm text-slate-500">Loading your schedule...</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left table-fixed">
-              {/* Responsive Column sizing fitting standard viewports */}
-              <colgroup>
-                <col className="w-[8%]" />
-                <col className="w-[11.8%]" />
-                <col className="w-[11.8%]" />
-                <col className="w-[4.7%]" />
-                <col className="w-[11.8%]" />
-                <col className="w-[11.8%]" />
-                <col className="w-[4.7%]" />
-                <col className="w-[11.8%]" />
-                <col className="w-[11.8%]" />
-                <col className="w-[11.8%]" />
-              </colgroup>
-
-              {/* Table Header */}
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200/90 text-slate-700 divide-x divide-slate-200/60">
-                  <th className="py-2.5 px-2 text-center text-[11px] font-bold uppercase tracking-wider text-slate-500 bg-slate-100/60" scope="col">
-                    DAY / TIME
-                  </th>
-                  
-                  {/* Period 1 */}
-                  <th className="py-2 px-1 text-center" scope="col">
-                    <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 1</span>
-                    <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[1].label}</span>
-                  </th>
-
-                  {/* Period 2 */}
-                  <th className="py-2 px-1 text-center" scope="col">
-                    <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 2</span>
-                    <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[2].label}</span>
-                  </th>
-
-                  {/* Tea Break */}
-                  <th className="py-2 px-0.5 text-center bg-amber-50/60 border-x border-amber-100" scope="col">
-                    <div className="flex flex-col items-center justify-center">
-                      <Coffee className="w-3 h-3 text-amber-600" />
-                      <span className="text-[9.5px] font-bold text-amber-800 uppercase tracking-tighter mt-0.5">Tea</span>
-                      <span className="text-[8.5px] font-medium text-amber-600/80">10:50-11:10</span>
-                    </div>
-                  </th>
-
-                  {/* Period 3 */}
-                  <th className="py-2 px-1 text-center" scope="col">
-                    <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 3</span>
-                    <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[3].label}</span>
-                  </th>
-
-                  {/* Period 4 */}
-                  <th className="py-2 px-1 text-center" scope="col">
-                    <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 4</span>
-                    <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[4].label}</span>
-                  </th>
-
-                  {/* Lunch Break */}
-                  <th className="py-2 px-0.5 text-center bg-orange-50/60 border-x border-orange-100" scope="col">
-                    <div className="flex flex-col items-center justify-center">
-                      <Utensils className="w-3 h-3 text-orange-500" />
-                      <span className="text-[9.5px] font-bold text-orange-800 uppercase tracking-tighter mt-0.5">Lunch</span>
-                      <span className="text-[8.5px] font-medium text-orange-600/80">13:00-13:50</span>
-                    </div>
-                  </th>
-
-                  {/* Period 5 */}
-                  <th className="py-2 px-1 text-center" scope="col">
-                    <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 5</span>
-                    <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[5].label}</span>
-                  </th>
-
-                  {/* Period 6 */}
-                  <th className="py-2 px-1 text-center" scope="col">
-                    <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 6</span>
-                    <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[6].label}</span>
-                  </th>
-
-                  {/* Period 7 */}
-                  <th className="py-2 px-1 text-center" scope="col">
-                    <span className="block text-xs font-bold text-slate-800 tracking-tight">PERIOD 7</span>
-                    <span className="block text-[10px] font-normal text-slate-400 font-mono mt-0.5">{PERIOD_TIMES[7].label}</span>
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {DAYS.map((day) => {
-                  const isToday = day === todayDayName;
-
-                  const isLabSlot = (p) => {
-                    const e = gridMap.get(`${day}_${p}`);
-                    if (!e) return null;
-                    return (e.session_type === 'lab' || e.is_lab) ? e : null;
-                  };
-                  const { mergeMap, skipPeriods } = computeLabMerges(isLabSlot);
-
-                  const renderPeriodTd = (p) => {
-                    if (skipPeriods.has(p)) return null;
-                    const mergeInfo = mergeMap.get(p);
-                    const entry = gridMap.get(`${day}_${p}`);
-                    const busySlot = !entry ? busySlotMap.get(`${day}_${p}`) : null;
-                    return (
-                      <td key={p} colSpan={mergeInfo ? mergeInfo.span : 1} className="p-1 align-top">
-                        {busySlot ? (
-                          <BusySlotCell
-                            reason={busySlot.reason}
-                            period={p}
-                          />
-                        ) : (
-                          <FacultySlotCell
-                            entry={entry}
-                            span={mergeInfo ? mergeInfo.span : 1}
-                            timeRange={mergeInfo?.timeRange}
-                          />
-                        )}
-                      </td>
-                    );
-                  };
-
-                  return (
-                    <tr key={day} className={`divide-x divide-slate-200/60 border-b border-slate-200/80 transition-colors ${isToday ? 'bg-orange-50/20' : 'hover:bg-slate-50/40'}`}>
-                      <td className={`p-2 text-center align-middle font-bold text-xs ${
-                        isToday ? 'bg-orange-50/80 text-orange-900 border-l-4 border-l-orange-500' : 'bg-slate-50/80 text-slate-700'
-                      }`}>
-                        <div className="flex flex-col items-center justify-center">
-                          <span className="font-bold text-xs">{day.slice(0, 3)}</span>
-                          <span className="text-[10px] font-normal text-slate-400 hidden sm:inline">{day.slice(3)}</span>
-                          {isToday && (
-                            <span className="text-[9px] font-black uppercase px-1 py-0.2 mt-1 rounded bg-orange-500 text-white shadow-xs">
-                              Today
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      {renderPeriodTd(1)}
-                      {renderPeriodTd(2)}
-
-                      {/* Tea Break Column */}
-                      <td className="p-0 text-center bg-amber-50/30 border-x border-amber-100/60 align-middle">
-                        <div className="h-full min-h-[62px] flex items-center justify-center text-amber-300 select-none">
-                          <span className="text-[10px] font-mono tracking-widest rotate-90 text-amber-400/80">|||</span>
-                        </div>
-                      </td>
-
-                      {renderPeriodTd(3)}
-                      {renderPeriodTd(4)}
-
-                      {/* Lunch Break Column */}
-                      <td className="p-0 text-center bg-orange-50/30 border-x border-orange-100/60 align-middle">
-                        <div className="h-full min-h-[62px] flex items-center justify-center text-orange-300 select-none">
-                          <span className="text-[10px] font-mono tracking-widest rotate-90 text-orange-400/80">|||</span>
-                        </div>
-                      </td>
-
-                      {renderPeriodTd(5)}
-                      {renderPeriodTd(6)}
-                      {renderPeriodTd(7)}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-      </>
+        </>
       )}
     </div>
   );
 }
 
-function BusySlotCell({ reason, period }) {
-  const time = period ? `P${period}` : '';
-  return (
-    <div className="h-full min-h-[62px] p-1.5 rounded-lg flex flex-col justify-between text-left border border-slate-300/60 bg-slate-100/80 shadow-xs select-none">
-      <div className="flex items-center gap-1.5">
-        <CalendarOff className="w-3 h-3 text-slate-500 shrink-0" />
-        <span className="text-[10px] font-bold text-slate-600 uppercase tracking-tight">External Commitment</span>
-      </div>
-      {reason && (
-        <div className="text-[10px] font-medium text-slate-500 truncate leading-snug mt-0.5" title={reason}>
-          {reason}
-        </div>
-      )}
-      <div className="text-[9px] font-mono text-slate-400 mt-0.5">{time} · Marked Busy</div>
-    </div>
-  );
-}
-
-function FacultySlotCell({ entry, span = 1, timeRange }) {
-  if (!entry) {
+function TimetableSlotCell({ entries = [], span = 1, timeRange, currentUserId }) {
+  if (!entries || entries.length === 0) {
     return (
       <div className="h-full min-h-[62px] flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/40 text-slate-300">
         <span className="text-[10px] font-mono tracking-wider text-slate-300 select-none">— Free —</span>
@@ -708,34 +671,67 @@ function FacultySlotCell({ entry, span = 1, timeRange }) {
     );
   }
 
-  const isLab = entry.is_lab || entry.session_type === 'lab';
+  // Parallel / Multiple subjects in the same slot
+  if (entries.length > 1) {
+    return (
+      <div className="h-full min-h-[62px] p-1 rounded-lg border border-purple-200 bg-purple-50/60 flex flex-col justify-center gap-1">
+        {entries.map((e, idx) => {
+          const isMine = String(e.faculty_id) === String(currentUserId);
+          return (
+            <div
+              key={e.id || idx}
+              className={`px-1.5 py-0.5 rounded text-[10px] flex items-center justify-between gap-1 ${
+                isMine ? 'bg-orange-100 text-orange-950 font-bold ring-1 ring-orange-300' : 'bg-white/80 text-purple-950'
+              }`}
+            >
+              <span className="font-mono font-bold truncate">{e.subject_code}</span>
+              <span className="text-[9px] text-slate-500 shrink-0">{e.faculty_code || ''}</span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const entry = entries[0];
+  const isLab = Boolean(entry.is_lab || entry.session_type === 'lab');
+  const isBlock = Boolean(!isLab && entry.session_type === 'block');
+  const isActivity = Boolean(entry.is_generic_activity || entry.session_type === 'activity');
+  const isMine = String(entry.faculty_id) === String(currentUserId);
+
+  let styleClasses = 'bg-blue-50/70 border-blue-200 text-blue-950';
+  if (isLab) styleClasses = 'bg-amber-50/80 border-amber-200 text-amber-950';
+  else if (isBlock) styleClasses = 'bg-orange-50/80 border-orange-200 text-orange-950';
+  else if (isActivity) styleClasses = 'bg-emerald-50/70 border-emerald-200 text-emerald-950';
 
   return (
-    <div className={`h-full min-h-[62px] p-1.5 rounded-lg flex flex-col justify-between text-left border shadow-xs transition-all hover:shadow-sm ${
-      isLab 
-        ? 'bg-amber-50/80 border-amber-200 text-amber-950' 
-        : 'bg-blue-50/80 border-blue-200 text-blue-950'
-    }`}>
+    <div
+      className={`h-full min-h-[62px] p-1.5 rounded-lg flex flex-col justify-between text-left border shadow-xs transition-all hover:shadow-sm ${styleClasses} ${
+        isMine ? 'ring-2 ring-orange-500/70' : ''
+      }`}
+    >
       <div>
         <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1 min-w-0">
-            <span className="font-mono font-bold text-xs truncate">{entry.subject_code}</span>
+          <span className="font-mono font-bold text-xs truncate">{entry.subject_code}</span>
+          <div className="flex items-center gap-1 shrink-0">
             {span > 1 && (
-              <span className="text-[9px] font-black px-1 py-0.2 rounded bg-amber-400/90 text-amber-950 shrink-0">
+              <span className={`text-[9px] font-black px-1 py-0.2 rounded ${isLab ? 'bg-amber-400/90 text-amber-950' : 'bg-orange-300/90 text-orange-950'}`}>
                 {span}h
               </span>
             )}
+            {isMine && (
+              <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-orange-500 text-white">
+                You
+              </span>
+            )}
           </div>
-          <span className="text-[9.5px] font-semibold px-1 py-0.2 rounded bg-white/90 border border-slate-200/80 text-slate-600 shrink-0">
-            S{entry.semester_number} ({entry.class_room})
-          </span>
         </div>
-        <div className="text-[11px] font-medium text-slate-700 truncate leading-snug mt-0.5" title={entry.subject_name}>
-          {entry.subject_name}
+        <div className="text-[10.5px] font-medium text-slate-600 truncate leading-snug mt-0.5" title={entry.subject_name}>
+          {entry.faculty_code || entry.faculty_name || '—'}
         </div>
       </div>
       {timeRange && (
-        <div className="text-[9px] font-mono text-amber-700/80 mt-0.5">
+        <div className="text-[9px] font-mono text-slate-500 mt-0.5">
           {timeRange}
         </div>
       )}
