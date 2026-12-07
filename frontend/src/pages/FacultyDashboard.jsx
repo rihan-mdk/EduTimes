@@ -126,8 +126,13 @@ export default function FacultyDashboard() {
         setCalendarDates(Array.isArray(calRes) ? calRes : []);
 
         if (deptSems.length > 0) {
-          setSelectedSemesterId(deptSems[0].id);
-          setAcademicYear(deptSems[0].academic_year || '2026-27');
+          const taughtSemId = (myEntries || [])[0]?.semester_id;
+          const preferredSem = taughtSemId
+            ? deptSems.find(s => String(s.id) === String(taughtSemId))
+            : null;
+          const initialSem = preferredSem || deptSems[0];
+          setSelectedSemesterId(initialSem.id);
+          setAcademicYear(initialSem.academic_year || '2026-27');
         }
       } catch (err) {
         addToast(err.message || 'Failed to load faculty dashboard', 'error');
@@ -147,11 +152,14 @@ export default function FacultyDashboard() {
       }
       setGridLoading(true);
       try {
-        const entries = await api.getTimetable({
+        const params = {
           semester_id: selectedSemesterId,
           academic_year: academicYear,
-          department_id: user?.department_id,
-        });
+        };
+        if (user?.department_id) {
+          params.department_id = user.department_id;
+        }
+        const entries = await api.getTimetable(params);
         setSemesterTimetableEntries(entries || []);
       } catch (err) {
         addToast(err.message || 'Failed to fetch semester timetable', 'error');
@@ -449,6 +457,12 @@ export default function FacultyDashboard() {
                 <div className="font-mono text-[11px] text-slate-600">
                   Your Code: <strong className="text-slate-900">{user?.faculty_code}</strong>
                 </div>
+              </div>
+            )}
+
+            {!loading && !gridLoading && currentSemester && semesterTimetableEntries.length === 0 && (
+              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">
+                No classes have been scheduled for Semester {currentSemester.number} yet. Select another semester above or contact your department admin.
               </div>
             )}
 
