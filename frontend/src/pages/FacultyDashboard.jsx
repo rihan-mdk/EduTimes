@@ -13,7 +13,8 @@ import {
   Utensils,
   UserCheck,
   CalendarOff,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Search
 } from 'lucide-react';
 import FacultyPreferenceSheet from '../components/FacultyPreferenceSheet';
 
@@ -86,9 +87,12 @@ export default function FacultyDashboard() {
   const { addToast } = useToast();
 
   const [timetableEntries, setTimetableEntries] = useState([]);
+  const [allSubjects, setAllSubjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busySlots, setBusySlots] = useState([]);
-  const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'preferences'
+  const [activeTab, setActiveTab] = useState('schedule'); // 'schedule' | 'subjects' | 'preferences'
+  const [subjectSearch, setSubjectSearch] = useState('');
+  const [selectedSemFilter, setSelectedSemFilter] = useState('all');
 
   // Current real-time clock & day calculation
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -102,12 +106,14 @@ export default function FacultyDashboard() {
     if (!user?.id) return;
     setLoading(true);
     try {
-      const [entries, slots] = await Promise.all([
+      const [entries, slots, subjectsRes] = await Promise.all([
         api.getTimetable({ faculty_id: user.id }),
         api.getFacultyBusySlots({ faculty_id: user.id }).catch(() => []),
+        api.getSubjects(user.department_id ? { department_id: user.department_id } : {}).catch(() => []),
       ]);
       setTimetableEntries(entries);
       setBusySlots(slots || []);
+      setAllSubjects(Array.isArray(subjectsRes) ? subjectsRes : []);
     } catch (err) {
       addToast(err.message || 'Failed to fetch your schedule', 'error');
     } finally {
@@ -178,11 +184,11 @@ export default function FacultyDashboard() {
   return (
     <div className="space-y-6">
       {/* Top Tab Switcher */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         <button
           type="button"
           onClick={() => setActiveTab('schedule')}
-          className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition-colors ${
+          className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
             activeTab === 'schedule'
               ? 'bg-slate-900 text-white shadow-xs'
               : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -193,8 +199,25 @@ export default function FacultyDashboard() {
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('subjects')}
+          className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+            activeTab === 'subjects'
+              ? 'bg-slate-900 text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <BookOpen className="w-4 h-4" />
+          <span>Department Subjects</span>
+          <span className={`text-[11px] px-1.5 py-0.5 rounded-md font-bold ${
+            activeTab === 'subjects' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+          }`}>
+            {allSubjects.length}
+          </span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('preferences')}
-          className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition-colors ${
+          className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
             activeTab === 'preferences'
               ? 'bg-slate-900 text-white shadow-xs'
               : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -207,6 +230,164 @@ export default function FacultyDashboard() {
 
       {activeTab === 'preferences' ? (
         <FacultyPreferenceSheet />
+      ) : activeTab === 'subjects' ? (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">All Department Subjects</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Complete list of subjects configured in {user?.department_name || user?.department_code || 'your department'}.
+              </p>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={subjectSearch}
+                onChange={(e) => setSubjectSearch(e.target.value)}
+                placeholder="Search code, name, faculty..."
+                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-400/40 focus:border-orange-400"
+              />
+            </div>
+          </div>
+
+          {(() => {
+            const semNumbers = Array.from(
+              new Set(allSubjects.map((s) => s.semester_number).filter((n) => n !== null && n !== undefined))
+            ).sort((a, b) => a - b);
+
+            const q = subjectSearch.trim().toLowerCase();
+            const filtered = allSubjects.filter((s) => {
+              if (selectedSemFilter !== 'all' && String(s.semester_number) !== String(selectedSemFilter)) {
+                return false;
+              }
+              if (!q) return true;
+              return (
+                (s.subject_code || '').toLowerCase().includes(q) ||
+                (s.name || '').toLowerCase().includes(q) ||
+                (s.faculty_name || '').toLowerCase().includes(q) ||
+                (s.faculty_code || '').toLowerCase().includes(q)
+              );
+            });
+
+            return (
+              <>
+                {semNumbers.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSemFilter('all')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        selectedSemFilter === 'all'
+                          ? 'bg-orange-500 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      All Semesters ({allSubjects.length})
+                    </button>
+                    {semNumbers.map((semNum) => (
+                      <button
+                        key={semNum}
+                        type="button"
+                        onClick={() => setSelectedSemFilter(String(semNum))}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                          String(selectedSemFilter) === String(semNum)
+                            ? 'bg-orange-500 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        Semester {semNum}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {loading ? (
+                  <div className="flex flex-col items-center justify-center py-12">
+                    <Loader2 className="w-7 h-7 text-orange-500 animate-spin mb-2" />
+                    <p className="text-xs text-slate-500">Loading department subjects...</p>
+                  </div>
+                ) : filtered.length === 0 ? (
+                  <div className="text-center py-12 text-slate-400 text-xs">
+                    No subjects match your current filter.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                          <th className="py-3 px-4 font-bold">Code</th>
+                          <th className="py-3 px-4 font-bold">Subject Name</th>
+                          <th className="py-3 px-4 font-bold">Semester</th>
+                          <th className="py-3 px-4 font-bold">Type</th>
+                          <th className="py-3 px-4 font-bold">Weekly Hours</th>
+                          <th className="py-3 px-4 font-bold">Assigned Faculty</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filtered.map((sub) => {
+                          const isMine = String(sub.faculty_id) === String(user?.id);
+                          return (
+                            <tr key={sub.id} className={isMine ? 'bg-orange-50/40' : 'hover:bg-slate-50/70'}>
+                              <td className="py-3 px-4 font-mono font-bold text-slate-900 whitespace-nowrap">
+                                {sub.subject_code}
+                              </td>
+                              <td className="py-3 px-4 font-medium text-slate-800">
+                                {sub.name}
+                              </td>
+                              <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                                Sem {sub.semester_number ?? '—'}
+                                {sub.class_room ? ` (${sub.class_room})` : ''}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                {sub.is_generic_activity ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-teal-100 text-teal-800">
+                                    Activity
+                                  </span>
+                                ) : (
+                                  <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium ${sub.is_lab ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}`}>
+                                    {sub.is_lab ? 'Laboratory' : 'Theory'}
+                                  </span>
+                                )}
+                                {sub.is_parallel_activity && (
+                                  <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-purple-100 text-purple-800">
+                                    PARALLEL
+                                  </span>
+                                )}
+                                {Number(sub.block_session_count) > 0 && Number(sub.block_session_hours) > 0 && (
+                                  <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-amber-50 text-amber-900 border border-amber-200">
+                                    BLOCK {sub.block_session_count}×{sub.block_session_hours}h
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 font-semibold text-slate-700 whitespace-nowrap">
+                                {sub.weekly_hours} hrs/week
+                              </td>
+                              <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                                {sub.faculty_name ? (
+                                  <div className="flex items-center gap-2">
+                                    <span>{sub.faculty_name} ({sub.faculty_code})</span>
+                                    {isMine && (
+                                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-200">
+                                        You
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400 italic">Unassigned</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            );
+          })()}
+        </div>
       ) : (
         <>
           {/* Top Banner: Today's Status & Next/Current Class Highlight */}

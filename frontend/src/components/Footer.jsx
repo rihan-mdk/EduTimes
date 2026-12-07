@@ -363,7 +363,7 @@ export default function Footer({ variant = 'light' }) {
                         <div>
                           <p className="font-bold text-slate-800">Configure Master Data</p>
                           <p className="text-[11px] text-slate-500">
-                            Navigate to <strong>Master Data</strong>. Ensure semesters (3, 5, 7) have their assigned classrooms (e.g. LLH-04). Add subjects, specify weekly hours, and designate if a course is a Theory subject, 2-Hour Lab, Integrated Block, or Generic Activity (Library/Sports).
+                            Navigate to <strong>Master Data</strong>. Ensure semesters have their assigned classrooms (e.g. LLH-04). Add subjects, specify weekly hours, and designate if a course is a Theory subject, 2-Hour Lab, Integrated Block, or Generic Activity (Library/Sports).
                           </p>
                         </div>
                       </div>
