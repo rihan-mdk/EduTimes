@@ -18,7 +18,7 @@ const pool = process.env.DATABASE_URL
       connectionTimeoutMillis: 2000,
     });
 
-async function runMigrations() {
+async function runMigrations({ exitOnFailure = true } = {}) {
   let client;
   try {
     console.log('🔄 Checking PostgreSQL connection...');
@@ -86,10 +86,10 @@ async function runMigrations() {
       console.log('\n⚠️ Local PostgreSQL service is currently offline or unreachable.');
       console.log('💡 NOTE: YenSync includes an automatic zero-config in-memory database fallback.');
       console.log('👉 You can run `npm start` directly and YenSync will work immediately out-of-the-box!');
-      process.exit(0);
+      if (exitOnFailure) process.exit(0);
     } else {
       console.error('❌ Migration failed:', err.message);
-      process.exit(1);
+      if (exitOnFailure) process.exit(1);
     }
   } finally {
     if (client) client.release();

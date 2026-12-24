@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from './context/AuthContext';
+import { api } from './api';
 import Navbar from './components/Navbar';
 import Login from './pages/Login';
 import AdminTimetable from './pages/AdminTimetable';
@@ -14,6 +15,11 @@ export default function App() {
   const { user, loading, isAuthenticated } = useAuth();
   const [adminActiveTab, setAdminActiveTab] = useState('timetable'); // 'timetable' | 'masterdata'
   const [splashDone, setSplashDone] = useState(false);
+
+  // Pre-warm Render backend during splash screen to minimize login wait on cold starts
+  useEffect(() => {
+    api.wakeBackend();
+  }, []);
 
   // Show splash screen on first load (covers auth loading period too)
   if (!splashDone) {

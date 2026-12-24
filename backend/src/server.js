@@ -6,6 +6,7 @@ require('dotenv').config();
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 
 const db = require('./config/db');
+const { runMigrations } = require('../migrations/migrate');
 const { globalLimiter } = require('./middleware/rateLimiters');
 const authRoutes = require('./routes/authRoutes');
 const departmentRoutes = require('./routes/departmentRoutes');
@@ -151,6 +152,12 @@ let server;
 if (process.env.NODE_ENV !== 'test') {
   server = app.listen(PORT, () => {
     console.log(`🚀 EduTimes Backend API running on port ${PORT}`);
+    // Run migrations non-blockingly in background so /api/health responds immediately on Render cold start
+    if (process.env.DATABASE_URL) {
+      runMigrations({ exitOnFailure: false }).catch((err) => {
+        console.warn('⚠️ Background migration check skipped:', err.message);
+      });
+    }
   });
 
   // Recommended keep-alive timeout configuration for cloud load balancers (Render/AWS/Cloudflare)

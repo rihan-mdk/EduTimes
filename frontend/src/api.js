@@ -38,7 +38,13 @@ export async function apiRequest(endpoint, options = {}) {
     const duration = Date.now() - startTime;
 
     if (!response.ok) {
-      const error = new Error(data.error || `HTTP Error ${response.status}`);
+      let errMessage = data.error || `HTTP Error ${response.status}`;
+      if (response.status === 503 && !data.error) {
+        errMessage = 'Backend service is waking up or temporarily unavailable. Please wait a few seconds and try again.';
+      } else if (response.status === 429 && !data.error) {
+        errMessage = 'Server is busy waking up. Please wait 15–30 seconds and try again.';
+      }
+      const error = new Error(errMessage);
       error.status = response.status;
       error.data = data;
 
@@ -110,6 +116,11 @@ export async function apiRequest(endpoint, options = {}) {
 }
 
 export const api = {
+  // Fire-and-forget health ping to wake Render backend during splash screen
+  wakeBackend: () => {
+    fetch(`${API_BASE}/health`).catch(() => {});
+  },
+
   // Auth
   login: (faculty_code, password, department_id = null, department_code = null) => 
     apiRequest('/auth/login', { method: 'POST', body: { faculty_code, password, department_id, department_code } }),
